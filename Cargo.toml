@@ -1,0 +1,36 @@
+[package]
+name = "gantry-system-edition"
+version = "1.0.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Gantry: System Edition - 3rd-party Windows app and dev platform updater"
+
+[[bin]]
+name = "gantry-system-edition"
+path = "src/main.rs"
+
+[dependencies]
+egui = "0.31"
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "5"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

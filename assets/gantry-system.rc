@@ -1,0 +1,32 @@
+1 ICON "assets/gantry-system-tray.ico"
+2 ICON "assets/gantry-system.ico"
+
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "Gantry Project (Justin Earl / sworrl)"
+            VALUE "FileDescription", "Gantry: System Edition - 3rd-Party App & Dev Platform Updater"
+            VALUE "FileVersion", "1.0.0.0"
+            VALUE "InternalName", "gantry-system-edition"
+            VALUE "LegalCopyright", "Copyright (c) 2026 Justin Earl (sworrl). GNU GPL-3.0."
+            VALUE "OriginalFilename", "gantry-system-edition.exe"
+            VALUE "ProductName", "Gantry: System Edition"
+            VALUE "ProductVersion", "1.0.0"
+            VALUE "Comments", "Windows updater for 3rd-party apps, dev platforms, winget catalog installs, GitHub Releases, Gantry feeds, and custom shell updaters."
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
