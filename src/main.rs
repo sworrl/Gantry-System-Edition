@@ -6,6 +6,7 @@
 mod model;
 mod scanner;
 mod startup;
+mod toast;
 mod tray;
 mod ui;
 mod updater;
@@ -30,7 +31,7 @@ fn main() {
     let has_cli_output = args.iter().any(|a| {
         matches!(
             a.as_str(),
-            "--version" | "--scan-json" | "--check" | "--verify-tray"
+            "--version" | "--scan-json" | "--check" | "--verify-tray" | "--test-toast"
         )
     });
 
@@ -95,16 +96,41 @@ fn main() {
         }
     }
 
+    if args.iter().any(|a| a == "--test-toast") {
+        let req = toast::ToastRequest::info(
+            APP_NAME,
+            "Native Windows toast notifications are working.",
+        )
+        .with_attribution(APP_NAME)
+        .with_action("Open", "open")
+        .with_tag("test-toast")
+        .with_group("gantry-system");
+        match toast::send_toast_sync(&req) {
+            Ok(()) => {
+                println!("TOAST_TEST=OK aumid={}", toast::TOAST_AUMID);
+                return;
+            }
+            Err(e) => {
+                eprintln!("TOAST_TEST=FAIL {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     let start_in_tray = args.iter().any(|a| a == "--tray");
     let _guard = match acquire_single_instance(!start_in_tray) {
         SingleInstanceResult::Primary(g) => g,
         SingleInstanceResult::AlreadyRunning => return,
     };
 
+    toast::register_process_aumid();
+
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(APP_NAME)
+        .with_decorations(false)
+        .with_resizable(true)
         .with_inner_size([1120.0, 740.0])
-        .with_min_inner_size([860.0, 560.0]);
+        .with_min_inner_size([920.0, 560.0]);
     if let Some(icon) = load_viewport_icon() {
         viewport = viewport.with_icon(icon);
     }

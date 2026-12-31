@@ -25,6 +25,7 @@ pub struct WingetRow {
 
 fn hidden_cmd(program: &str) -> Command {
     let mut cmd = Command::new(program);
+    cmd.stdin(std::process::Stdio::null());
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd

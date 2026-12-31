@@ -6,8 +6,9 @@ use crate::startup::{is_windows_startup_enabled, set_windows_startup_enabled};
 use crate::tray::{start_tray, TrayController, TrayEvent};
 use crate::updater::{open_data_folder, spawn_worker, WorkerCmd, WorkerEvent, WorkerHandle};
 use egui::{
-    Align, Color32, ColorImage, CornerRadius, FontId, Frame, Layout, Margin, RichText, ScrollArea,
-    Stroke, TextureHandle, TextureOptions, Vec2,
+    Align, Align2, Color32, ColorImage, CornerRadius, FontId, Frame, Layout, Margin, Pos2, Rect,
+    ResizeDirection, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle,
+    TextureOptions, Vec2,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -376,6 +377,7 @@ impl GantrySystemApp {
             return;
         }
         if ctx.input(|i| i.viewport().close_requested()) && self.state.minimize_to_tray_on_close {
+            self.start_hidden_in_tray = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             self.tray.notify_balloon(
@@ -385,14 +387,37 @@ impl GantrySystemApp {
         }
     }
 
-    fn draw_header(&mut self, ui: &mut egui::Ui) {
+    fn request_window_close(&mut self, ctx: &egui::Context) {
+        if self.state.minimize_to_tray_on_close {
+            self.start_hidden_in_tray = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.tray.notify_balloon(
+                "Still Running in Tray",
+                "Gantry: System Edition keeps checking for updates in the background.",
+            );
+        } else {
+            self.exiting = true;
+            self.tray.shutdown();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    fn draw_header(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, resize_started: bool) {
         let upd_count = self.visible_update_count();
         let elig_count = self.eligible_updates().len();
+        let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let is_max_or_fs =
+            is_max || ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        let close_tooltip = if self.state.minimize_to_tray_on_close {
+            "Close to Tray"
+        } else {
+            "Exit"
+        };
 
-        Frame::new()
+        let header_resp = Frame::new()
             .fill(BG_HEADER)
             .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
-            .inner_margin(Margin::symmetric(16, 12))
+            .inner_margin(Margin::symmetric(16, 10))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if let Some(tex) = &self.logo_tex {
@@ -412,7 +437,13 @@ impl GantrySystemApp {
                                     .color(TEXT_PRIMARY),
                             );
                             ui.add_space(4.0);
-                            badge(ui, &format!("v{APP_VERSION}"), TEXT_MUTED, BG_SURFACE, BORDER_HAIRLINE);
+                            badge(
+                                ui,
+                                &format!("v{APP_VERSION}"),
+                                TEXT_MUTED,
+                                BG_SURFACE,
+                                BORDER_HAIRLINE,
+                            );
                         });
                         ui.label(
                             RichText::new("3RD-PARTY APPS & DEV PLATFORM UPDATER")
@@ -422,62 +453,140 @@ impl GantrySystemApp {
                     });
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let mut min_x = ui.max_rect().max.x;
 
-                        if action_button(ui, "SETTINGS", BG_BUTTON, BORDER_STRONG, TEXT_PRIMARY, false)
-                        {
-                            self.show_settings = !self.show_settings;
+                        let close_resp = header_win_btn(ui, WinBtn::Close, close_tooltip);
+                        min_x = min_x.min(close_resp.rect.min.x);
+                        if close_resp.clicked() {
+                            self.request_window_close(ctx);
                         }
 
-                        let upd_label = format!("UPDATE ALL ({elig_count})");
-                        let upd_enabled = !self.busy && elig_count > 0;
-                        if action_button(
+                        let max_resp = header_win_btn(
                             ui,
-                            &upd_label,
-                            if upd_enabled { ACCENT_GOLD } else { BG_BUTTON },
-                            if upd_enabled { ACCENT_GOLD } else { BORDER_HAIRLINE },
-                            if upd_enabled { Color32::from_rgb(15, 16, 20) } else { TEXT_DIM },
-                            true,
-                        ) && upd_enabled
-                        {
-                            self.trigger_update_all();
+                            WinBtn::Maximize(is_max),
+                            if is_max { "Restore" } else { "Maximize" },
+                        );
+                        min_x = min_x.min(max_resp.rect.min.x);
+                        if max_resp.clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_max));
                         }
 
-                        let check_enabled = !self.busy;
-                        if action_button(
-                            ui,
-                            if self.busy { "SCANNING..." } else { "CHECK ALL" },
-                            BG_BUTTON,
-                            BORDER_STRONG,
-                            if check_enabled { ACCENT_CYAN } else { TEXT_DIM },
-                            false,
-                        ) && check_enabled
-                        {
-                            self.trigger_scan();
+                        let min_resp = header_win_btn(ui, WinBtn::Minimize, "Minimize");
+                        min_x = min_x.min(min_resp.rect.min.x);
+                        if min_resp.clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                         }
 
-                        if self.report.is_some() {
-                            if upd_count > 0 {
-                                badge(
-                                    ui,
-                                    &format!("{upd_count} UPDATES READY"),
-                                    ACCENT_GOLD,
-                                    ACCENT_GOLD_BG,
-                                    Color32::from_rgb(120, 92, 32),
-                                );
-                            } else {
-                                badge(
-                                    ui,
-                                    "ALL UP TO DATE",
-                                    ACCENT_EMERALD,
-                                    ACCENT_EMERALD_BG,
-                                    Color32::from_rgb(28, 92, 68),
-                                );
+                        ui.add_space(4.0);
+                        let (div_r, _) =
+                            ui.allocate_exact_size(Vec2::new(1.0, 20.0), Sense::hover());
+                        ui.painter()
+                            .rect_filled(div_r, CornerRadius::ZERO, BORDER_HAIRLINE);
+                        min_x = min_x.min(div_r.min.x);
+                        ui.add_space(4.0);
+
+                        let actions_resp = ui.scope(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+
+                            if action_button(
+                                ui,
+                                "SETTINGS",
+                                BG_BUTTON,
+                                BORDER_STRONG,
+                                TEXT_PRIMARY,
+                                false,
+                            ) {
+                                self.show_settings = !self.show_settings;
                             }
-                        }
-                    });
-                });
+
+                            let upd_label = format!("UPDATE ALL ({elig_count})");
+                            let upd_enabled = !self.busy && elig_count > 0;
+                            if action_button(
+                                ui,
+                                &upd_label,
+                                if upd_enabled { ACCENT_GOLD } else { BG_BUTTON },
+                                if upd_enabled {
+                                    ACCENT_GOLD
+                                } else {
+                                    BORDER_HAIRLINE
+                                },
+                                if upd_enabled {
+                                    Color32::from_rgb(15, 16, 20)
+                                } else {
+                                    TEXT_DIM
+                                },
+                                true,
+                            ) && upd_enabled
+                            {
+                                self.trigger_update_all();
+                            }
+
+                            let check_enabled = !self.busy;
+                            if action_button(
+                                ui,
+                                if self.busy { "SCANNING..." } else { "CHECK ALL" },
+                                BG_BUTTON,
+                                BORDER_STRONG,
+                                if check_enabled { ACCENT_CYAN } else { TEXT_DIM },
+                                false,
+                            ) && check_enabled
+                            {
+                                self.trigger_scan();
+                            }
+
+                            if self.report.is_some() {
+                                if upd_count > 0 {
+                                    badge(
+                                        ui,
+                                        &format!("{upd_count} UPDATES READY"),
+                                        ACCENT_GOLD,
+                                        ACCENT_GOLD_BG,
+                                        Color32::from_rgb(120, 92, 32),
+                                    );
+                                } else {
+                                    badge(
+                                        ui,
+                                        "ALL UP TO DATE",
+                                        ACCENT_EMERALD,
+                                        ACCENT_EMERALD_BG,
+                                        Color32::from_rgb(28, 92, 68),
+                                    );
+                                }
+                            }
+                        });
+                        min_x = min_x.min(actions_resp.response.rect.min.x);
+                        min_x
+                    })
+                    .inner
+                })
+                .inner
             });
+
+        let right_min_x = header_resp.inner;
+        let top_inset = if is_max_or_fs { 0.0 } else { RESIZE_EDGE };
+        let drag_rect = Rect::from_min_max(
+            Pos2::new(
+                header_resp.response.rect.min.x,
+                header_resp.response.rect.min.y + top_inset,
+            ),
+            Pos2::new(
+                (right_min_x - 6.0).max(header_resp.response.rect.min.x),
+                header_resp.response.rect.max.y,
+            ),
+        );
+        let drag_resp = ui.interact(
+            drag_rect,
+            ui.id().with("system_titlebar_drag"),
+            Sense::click_and_drag(),
+        );
+        if !resize_started {
+            if drag_resp.double_clicked() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_max));
+            } else if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+        }
     }
 
     fn draw_tabs(&mut self, ui: &mut egui::Ui) {
@@ -1301,95 +1410,162 @@ impl GantrySystemApp {
         if !self.show_settings {
             return;
         }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.show_settings = false;
+            return;
+        }
         let mut open = self.show_settings;
         egui::Window::new("Settings")
-            .open(&mut open)
+            .title_bar(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
-            .default_width(420.0)
+            .default_width(430.0)
+            .min_width(430.0)
+            .max_width(430.0)
+            .frame(
+                Frame::new()
+                    .fill(BG_CARD)
+                    .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::ZERO),
+            )
             .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-
-                let mut startup = self.startup_enabled;
-                if ui.checkbox(&mut startup, "Start with Windows (system tray)").changed() {
-                    match set_windows_startup_enabled(startup, None) {
-                        Ok(msg) => {
-                            self.startup_enabled = startup;
-                            self.push_toast(msg, true);
-                        }
-                        Err(e) => self.push_toast(e, false),
-                    }
-                }
-
-                let mut changed = false;
-                changed |= ui
-                    .checkbox(
-                        &mut self.state.minimize_to_tray_on_close,
-                        "Minimize to system tray when closing window",
-                    )
-                    .changed();
-                changed |= ui
-                    .checkbox(
-                        &mut self.state.silent_winget_upgrades,
-                        "Silent winget upgrades (--silent)",
-                    )
-                    .changed();
-                changed |= ui
-                    .checkbox(
-                        &mut self.state.include_npm_global,
-                        "Check outdated global npm packages",
-                    )
-                    .changed();
-                changed |= ui
-                    .checkbox(
-                        &mut self.state.include_pip_global,
-                        "Check outdated global pip packages (venvs are never touched)",
-                    )
-                    .changed();
-
-                ui.horizontal(|ui| {
-                    ui.label("Auto-check interval:");
-                    egui::ComboBox::from_id_salt("interval_combo")
-                        .selected_text(match self.state.check_interval_minutes {
-                            0 => "Manual only",
-                            60 => "Every 1 hour",
-                            240 => "Every 4 hours",
-                            720 => "Every 12 hours",
-                            1440 => "Daily",
-                            _ => "Custom",
-                        })
-                        .show_ui(ui, |ui| {
-                            for (mins, lbl) in [
-                                (0u32, "Manual only"),
-                                (60, "Every 1 hour"),
-                                (240, "Every 4 hours"),
-                                (720, "Every 12 hours"),
-                                (1440, "Daily"),
-                            ] {
-                                if ui
-                                    .selectable_value(&mut self.state.check_interval_minutes, mins, lbl)
-                                    .changed()
-                                {
-                                    changed = true;
+                Frame::new()
+                    .fill(BG_HEADER)
+                    .corner_radius(CornerRadius {
+                        nw: 6,
+                        ne: 6,
+                        sw: 0,
+                        se: 0,
+                    })
+                    .inner_margin(Margin::symmetric(14, 0))
+                    .show(ui, |ui| {
+                        ui.set_height(36.0);
+                        ui.horizontal_centered(|ui| {
+                            ui.label(
+                                RichText::new("SETTINGS")
+                                    .size(11.5)
+                                    .strong()
+                                    .color(TEXT_PRIMARY),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if header_win_btn(ui, WinBtn::Close, "Close").clicked() {
+                                    open = false;
                                 }
-                            }
+                            });
                         });
-                });
+                    });
+                let (hr_r, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(hr_r, CornerRadius::ZERO, BORDER_HAIRLINE);
 
-                if changed {
-                    self.save_state();
-                }
+                Frame::new().inner_margin(Margin::same(14)).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
 
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if action_button(ui, "OPEN DATA FOLDER", BG_BUTTON, BORDER_STRONG, TEXT_PRIMARY, false) {
-                        open_data_folder();
+                    let mut startup = self.startup_enabled;
+                    if ui
+                        .checkbox(&mut startup, "Start with Windows (system tray)")
+                        .changed()
+                    {
+                        match set_windows_startup_enabled(startup, None) {
+                            Ok(msg) => {
+                                self.startup_enabled = startup;
+                                self.push_toast(msg, true);
+                            }
+                            Err(e) => self.push_toast(e, false),
+                        }
                     }
-                    if action_button(ui, "EXIT APP", BG_BUTTON, BORDER_HAIRLINE, ACCENT_RED, false) {
-                        self.exiting = true;
-                        self.tray.shutdown();
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+
+                    let mut changed = false;
+                    changed |= ui
+                        .checkbox(
+                            &mut self.state.minimize_to_tray_on_close,
+                            "Minimize to system tray when closing window",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut self.state.silent_winget_upgrades,
+                            "Silent winget upgrades (--silent)",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut self.state.include_npm_global,
+                            "Check outdated global npm packages",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut self.state.include_pip_global,
+                            "Check outdated global pip packages (venvs are never touched)",
+                        )
+                        .changed();
+
+                    ui.horizontal(|ui| {
+                        ui.label("Auto-check interval:");
+                        egui::ComboBox::from_id_salt("interval_combo")
+                            .selected_text(match self.state.check_interval_minutes {
+                                0 => "Manual only",
+                                60 => "Every 1 hour",
+                                240 => "Every 4 hours",
+                                720 => "Every 12 hours",
+                                1440 => "Daily",
+                                _ => "Custom",
+                            })
+                            .show_ui(ui, |ui| {
+                                for (mins, lbl) in [
+                                    (0u32, "Manual only"),
+                                    (60, "Every 1 hour"),
+                                    (240, "Every 4 hours"),
+                                    (720, "Every 12 hours"),
+                                    (1440, "Daily"),
+                                ] {
+                                    if ui
+                                        .selectable_value(
+                                            &mut self.state.check_interval_minutes,
+                                            mins,
+                                            lbl,
+                                        )
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
+                                }
+                            });
+                    });
+
+                    if changed {
+                        self.save_state();
                     }
+
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if action_button(
+                            ui,
+                            "OPEN DATA FOLDER",
+                            BG_BUTTON,
+                            BORDER_STRONG,
+                            TEXT_PRIMARY,
+                            false,
+                        ) {
+                            open_data_folder();
+                        }
+                        if action_button(
+                            ui,
+                            "EXIT APP",
+                            BG_BUTTON,
+                            BORDER_HAIRLINE,
+                            ACCENT_RED,
+                            false,
+                        ) {
+                            self.exiting = true;
+                            self.tray.shutdown();
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    });
                 });
             });
         self.show_settings = open;
@@ -1441,14 +1617,26 @@ impl eframe::App for GantrySystemApp {
         self.poll_events(ctx);
         self.handle_close_request(ctx);
 
+        // When hidden in tray, skip all UI rendering and ui.spinner() so OpenGL doesn't spin CPU.
+        if self.start_hidden_in_tray {
+            let sleep_secs = if self.busy { 2 } else { 30 };
+            ctx.request_repaint_after(Duration::from_secs(sleep_secs));
+            return;
+        }
+
+        let resize_started = handle_window_resize(ctx);
+        let is_max_or_fs = ctx.input(|i| {
+            i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
+        });
+
         if self.busy {
-            ctx.request_repaint_after(Duration::from_millis(120));
+            ctx.request_repaint_after(Duration::from_millis(200));
         }
 
         egui::TopBottomPanel::top("header_panel")
             .frame(Frame::NONE)
             .show(ctx, |ui| {
-                self.draw_header(ui);
+                self.draw_header(ctx, ui, resize_started);
                 self.draw_tabs(ui);
             });
 
@@ -1474,7 +1662,157 @@ impl eframe::App for GantrySystemApp {
             });
 
         self.draw_settings_modal(ctx);
+
+        if !is_max_or_fs {
+            let border_painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("gantry_system_frameless_border"),
+            ));
+            border_painter.rect_stroke(
+                ctx.screen_rect(),
+                CornerRadius::ZERO,
+                Stroke::new(1.0_f32, BORDER_HAIRLINE),
+                StrokeKind::Inside,
+            );
+        }
     }
+}
+
+const RESIZE_EDGE: f32 = 5.0;
+const RESIZE_CORNER: f32 = 12.0;
+
+fn detect_resize_direction(screen: Rect, pos: Pos2) -> Option<ResizeDirection> {
+    if !screen.contains(pos) {
+        return None;
+    }
+    let on_left = pos.x <= screen.min.x + RESIZE_EDGE;
+    let on_right = pos.x >= screen.max.x - RESIZE_EDGE;
+    let on_top = pos.y <= screen.min.y + RESIZE_EDGE;
+    let on_bottom = pos.y >= screen.max.y - RESIZE_EDGE;
+    if !(on_left || on_right || on_top || on_bottom) {
+        return None;
+    }
+
+    let near_left = pos.x <= screen.min.x + RESIZE_CORNER;
+    let near_right = pos.x >= screen.max.x - RESIZE_CORNER;
+    let near_top = pos.y <= screen.min.y + RESIZE_CORNER;
+    let near_bottom = pos.y >= screen.max.y - RESIZE_CORNER;
+
+    if near_left && near_top {
+        Some(ResizeDirection::NorthWest)
+    } else if near_right && near_top {
+        Some(ResizeDirection::NorthEast)
+    } else if near_left && near_bottom {
+        Some(ResizeDirection::SouthWest)
+    } else if near_right && near_bottom {
+        Some(ResizeDirection::SouthEast)
+    } else if on_left {
+        Some(ResizeDirection::West)
+    } else if on_right {
+        Some(ResizeDirection::East)
+    } else if on_top {
+        Some(ResizeDirection::North)
+    } else {
+        Some(ResizeDirection::South)
+    }
+}
+
+fn handle_window_resize(ctx: &egui::Context) -> bool {
+    let is_max_or_fs = ctx.input(|i| {
+        i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
+    });
+    if is_max_or_fs || ctx.is_using_pointer() {
+        return false;
+    }
+    if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
+        if let Some(dir) = detect_resize_direction(ctx.screen_rect(), pos) {
+            let cursor = match dir {
+                ResizeDirection::NorthWest | ResizeDirection::SouthEast => {
+                    egui::CursorIcon::ResizeNwSe
+                }
+                ResizeDirection::NorthEast | ResizeDirection::SouthWest => {
+                    egui::CursorIcon::ResizeNeSw
+                }
+                ResizeDirection::East | ResizeDirection::West => egui::CursorIcon::ResizeHorizontal,
+                ResizeDirection::North | ResizeDirection::South => egui::CursorIcon::ResizeVertical,
+            };
+            ctx.set_cursor_icon(cursor);
+            if ctx.input(|i| i.pointer.primary_pressed()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+                return true;
+            }
+        }
+    }
+    false
+}
+
+enum WinBtn {
+    Minimize,
+    Maximize(bool),
+    Close,
+}
+
+fn header_win_btn(ui: &mut egui::Ui, kind: WinBtn, tooltip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(32.0, 28.0), Sense::click());
+    let hovered = resp.hovered();
+    let bg_fill = if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        match kind {
+            WinBtn::Close => Color32::from_rgb(185, 28, 28),
+            _ => Color32::from_rgb(32, 35, 44),
+        }
+    } else {
+        BG_HEADER
+    };
+    if hovered {
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, bg_fill);
+    }
+    let icon_col = if hovered {
+        match kind {
+            WinBtn::Close => Color32::WHITE,
+            _ => TEXT_PRIMARY,
+        }
+    } else {
+        TEXT_MUTED
+    };
+    let c = rect.center();
+    let st = Stroke::new(1.2_f32, icon_col);
+    match kind {
+        WinBtn::Minimize => {
+            ui.painter().line_segment(
+                [Pos2::new(c.x - 5.0, c.y + 3.0), Pos2::new(c.x + 5.0, c.y + 3.0)],
+                st,
+            );
+        }
+        WinBtn::Maximize(false) => {
+            ui.painter().rect_stroke(
+                Rect::from_center_size(c, Vec2::new(9.0, 9.0)),
+                CornerRadius::ZERO,
+                st,
+                StrokeKind::Inside,
+            );
+        }
+        WinBtn::Maximize(true) => {
+            let back = Rect::from_center_size(Pos2::new(c.x + 1.5, c.y - 1.5), Vec2::new(7.0, 7.0));
+            ui.painter()
+                .rect_stroke(back, CornerRadius::ZERO, st, StrokeKind::Inside);
+            let front = Rect::from_center_size(Pos2::new(c.x - 1.0, c.y + 1.5), Vec2::new(7.0, 7.0));
+            ui.painter().rect_filled(front, CornerRadius::ZERO, bg_fill);
+            ui.painter()
+                .rect_stroke(front, CornerRadius::ZERO, st, StrokeKind::Inside);
+        }
+        WinBtn::Close => {
+            ui.painter().line_segment(
+                [Pos2::new(c.x - 4.5, c.y - 4.5), Pos2::new(c.x + 4.5, c.y + 4.5)],
+                st,
+            );
+            ui.painter().line_segment(
+                [Pos2::new(c.x + 4.5, c.y - 4.5), Pos2::new(c.x - 4.5, c.y + 4.5)],
+                st,
+            );
+        }
+    }
+    resp.on_hover_text(tooltip)
 }
 
 fn apply_obsidian_style(ctx: &egui::Context) {
@@ -1539,5 +1877,54 @@ fn tab_btn(ui: &mut egui::Ui, active: &mut ActiveTab, target: ActiveTab, label: 
     let fg = if is_active { ACCENT_CYAN } else { TEXT_MUTED };
     if action_button(ui, label, bg, border, fg, is_active) {
         *active = target;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::detect_resize_direction;
+    use egui::{pos2, Rect, ResizeDirection};
+
+    #[test]
+    fn detect_resize_direction_edges_corners_and_interior() {
+        let screen = Rect::from_min_max(pos2(0.0, 0.0), pos2(1120.0, 740.0));
+
+        assert_eq!(detect_resize_direction(screen, pos2(560.0, 370.0)), None);
+        assert_eq!(detect_resize_direction(screen, pos2(-2.0, 100.0)), None);
+        assert_eq!(detect_resize_direction(screen, pos2(1122.0, 100.0)), None);
+
+        assert_eq!(
+            detect_resize_direction(screen, pos2(2.0, 370.0)),
+            Some(ResizeDirection::West)
+        );
+        assert_eq!(
+            detect_resize_direction(screen, pos2(1118.0, 370.0)),
+            Some(ResizeDirection::East)
+        );
+        assert_eq!(
+            detect_resize_direction(screen, pos2(560.0, 2.0)),
+            Some(ResizeDirection::North)
+        );
+        assert_eq!(
+            detect_resize_direction(screen, pos2(560.0, 738.0)),
+            Some(ResizeDirection::South)
+        );
+
+        assert_eq!(
+            detect_resize_direction(screen, pos2(2.0, 8.0)),
+            Some(ResizeDirection::NorthWest)
+        );
+        assert_eq!(
+            detect_resize_direction(screen, pos2(1118.0, 8.0)),
+            Some(ResizeDirection::NorthEast)
+        );
+        assert_eq!(
+            detect_resize_direction(screen, pos2(2.0, 732.0)),
+            Some(ResizeDirection::SouthWest)
+        );
+        assert_eq!(
+            detect_resize_direction(screen, pos2(1118.0, 732.0)),
+            Some(ResizeDirection::SouthEast)
+        );
     }
 }

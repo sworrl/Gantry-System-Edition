@@ -154,6 +154,7 @@ pub struct AppState {
     pub include_pip_global: bool,
     pub include_npm_global: bool,
     pub minimize_to_tray_on_close: bool,
+    pub windows_toasts_enabled: bool,
     pub last_scan_utc: Option<String>,
 }
 
@@ -168,6 +169,7 @@ impl Default for AppState {
             include_pip_global: false,
             include_npm_global: true,
             minimize_to_tray_on_close: true,
+            windows_toasts_enabled: true,
             last_scan_utc: None,
         }
     }
@@ -410,5 +412,11 @@ mod tests {
         assert!(st.is_ignored(k));
         st.toggle_ignore(k);
         assert!(!st.is_ignored(k));
+    }
+
+    #[test]
+    fn app_state_defaults_windows_toasts_enabled() {
+        let st: AppState = serde_json::from_str("{}").expect("deserialize empty state");
+        assert!(st.windows_toasts_enabled);
     }
 }

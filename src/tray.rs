@@ -74,9 +74,17 @@ pub fn verify_tray_registration() -> Result<TrayRegistrationInfo, String> {
     }
 }
 
+pub(crate) fn show_main_window_now() {
+    #[cfg(windows)]
+    unsafe {
+        win_tray::show_main_window();
+    }
+}
+
 pub struct TrayController {
     rx: Receiver<TrayEvent>,
     info: Arc<Mutex<TrayRegistrationInfo>>,
+    toast: crate::toast::ToastDispatcher,
     #[cfg(windows)]
     hwnd: usize,
 }
@@ -101,11 +109,13 @@ impl TrayController {
         let _ = tip;
     }
 
+    pub fn notify_toast(&self, req: crate::toast::ToastRequest) {
+        self.toast.send(req);
+    }
+
+    #[allow(dead_code)]
     pub fn notify_balloon(&self, title: &str, body: &str) {
-        #[cfg(windows)]
-        win_tray::update_balloon(self.hwnd, title, body);
-        #[cfg(not(windows))]
-        let _ = (title, body);
+        self.notify_toast(crate::toast::ToastRequest::info(title, body));
     }
 
     pub fn shutdown(&self) {
@@ -117,15 +127,53 @@ impl TrayController {
 pub fn start_tray(repaint_ctx: egui::Context) -> TrayController {
     let (tx, rx) = mpsc::channel();
     let info = Arc::new(Mutex::new(TrayRegistrationInfo::default()));
+    let tx_toast = Mutex::new(tx.clone());
+    let repaint_toast = repaint_ctx.clone();
+    let on_activate = Arc::new(move |arg: String| {
+        show_main_window_now();
+        let ev = if arg == "update_all" {
+            TrayEvent::UpdateAll
+        } else {
+            TrayEvent::OpenWindow
+        };
+        if let Ok(sender) = tx_toast.lock() {
+            let _ = sender.send(ev);
+        }
+        repaint_toast.request_repaint();
+    });
+
     #[cfg(windows)]
     {
         let hwnd = win_tray::spawn_tray_thread(tx, repaint_ctx, info.clone());
-        TrayController { rx, info, hwnd }
+        let on_fallback = Arc::new(move |title: &str, body: &str| {
+            win_tray::update_balloon(hwnd, title, body);
+        });
+        let toast = crate::toast::ToastDispatcher::start(
+            crate::toast::TOAST_AUMID.to_string(),
+            crate::model::APP_NAME.to_string(),
+            crate::toast::default_icon_path(),
+            on_activate,
+            on_fallback,
+        );
+        TrayController {
+            rx,
+            info,
+            toast,
+            hwnd,
+        }
     }
     #[cfg(not(windows))]
     {
         let _ = (tx, repaint_ctx);
-        TrayController { rx, info }
+        let on_fallback = Arc::new(|_title: &str, _body: &str| {});
+        let toast = crate::toast::ToastDispatcher::start(
+            crate::toast::TOAST_AUMID.to_string(),
+            crate::model::APP_NAME.to_string(),
+            None,
+            on_activate,
+            on_fallback,
+        );
+        TrayController { rx, info, toast }
     }
 }
 
@@ -242,7 +290,7 @@ mod win_tray {
         Shell_NotifyIconW(NIM_DELETE, &nid);
     }
 
-    unsafe fn show_main_window() {
+    pub(super) unsafe fn show_main_window() {
         let title_w = wide(APP_NAME);
         let w = FindWindowW(ptr::null(), title_w.as_ptr());
         if w != 0 {
